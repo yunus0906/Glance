@@ -229,11 +229,11 @@ pub async fn translate_text(
 
 /// 上游 Releases 的最新版本。查不到（离线 / 403 限流 / 非 2xx）就回 None，
 /// 前端按「这次查不了」处理，不把它当错误弹出来。
-const RELEASE_API: &str = "https://api.github.com/repos/Harukaon/Glance/releases/latest";
+const RELEASE_API: &str = "https://api.github.com/repos/yunus0906/Glance/releases/latest";
 /// 要打开的地址是编译期常量：`open_release_page` 不收参数，前端能影响的只有
 /// 「要不要打开」这一件事，响应里的 html_url 也不参与拼装（仓库改名或迁移会让
 /// 那条静默失效，但把外部字符串交给进程去打开这件事本身就不该做）。
-const RELEASE_PAGE_URL: &str = "https://github.com/Harukaon/Glance/releases/latest";
+const RELEASE_PAGE_URL: &str = "https://github.com/yunus0906/Glance/releases/latest";
 /// 连不上要早点失败，但整次请求给宽一点：github.com 在国内往往要过代理，
 /// 冷启动时 DNS + TLS 加代理握手十来秒是常见的，卡 10s 会把「能查到」误判成查不到。
 const UPDATE_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
