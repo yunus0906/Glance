@@ -9,6 +9,7 @@ import {
 import { canRetranslateNow } from "./retranslate.mjs";
 import { createSettingsSaver } from "./settings-save.mjs";
 import { isNewerVersion } from "./version.mjs";
+import { bindWindowControls } from "./window-controls.mjs";
 
 const LANGUAGES = [
   { value: "auto", label: "自动检测" },
@@ -45,21 +46,6 @@ const PROXY_MODES = [
   { value: "custom", label: "自定义" },
   { value: "none", label: "不使用" }
 ];
-
-function applyPin() {
-  const pinned = Boolean(state.settings && state.settings.pinOnTop);
-  const btn = document.querySelector("#pin-btn");
-  if (btn) {
-    btn.classList.toggle("on", pinned);
-    btn.setAttribute("aria-pressed", pinned ? "true" : "false");
-    btn.title = pinned ? "取消置顶" : "置顶窗口";
-    // 按钮里现在只有图标没有文字，辅助技术只能读到 label，所以状态变了要一起改。
-    btn.setAttribute("aria-label", pinned ? "取消置顶" : "置顶窗口");
-  }
-  // 置顶状态是跟着设置存的，所以每次渲染都把它回写到窗口上：换设备/手改过
-  // settings.json 之后，按钮和窗口不会各说各话。
-  invoke?.("set_pin_on_top", { pinned }).catch(() => {});
-}
 
 // Measure the height the window needs to fit the whole app content (header +
 // translation area + settings panel) without leaving blank space.
@@ -138,6 +124,9 @@ function settingsHeight() {
   const header = document.querySelector(".header-block");
   const textBlock = document.querySelector(".text-block");
   const panel = document.querySelector("#settings-panel");
+  // `resize_main_window` takes the height of the whole webview. On Windows the
+  // custom titlebar lives inside that same webview and keeps its 32px.
+  const chromeHeight = document.querySelector("#window-titlebar")?.offsetHeight || 0;
   if (appEl && header && textBlock && panel) {
     const appCs = getComputedStyle(appEl);
     const appPadding = parseFloat(appCs.paddingTop) + parseFloat(appCs.paddingBottom);
@@ -164,14 +153,14 @@ function settingsHeight() {
       panelContent +
       appGap * 2 +
       appPadding;
-    const measured = Math.ceil(total);
-    if (measured > 0) return measured;
+    const measured = Math.ceil(total) + chromeHeight;
+    if (measured > chromeHeight) return measured;
   }
   // Fallback estimate.
   let h = 560;
   if (state.settings?.textTranslateEngine === "llm") h += 200;
   if (state.settings?.proxyMode === "custom") h += 56;
-  return h;
+  return h + chromeHeight;
 }
 
 let debounceTimer = null;
@@ -378,12 +367,18 @@ async function ensureTauriApi() {
     await delay(20);
   }
   // Browser preview: keep the UI usable when the Tauri runtime is absent.
+  let previewMaximized = false;
   invoke = async (cmd, args) => {
     if (cmd === "load_settings") return defaultSettings();
     if (cmd === "save_settings") return args?.settings || defaultSettings();
     if (cmd === "list_history") return [];
+    if (cmd === "set_pin_on_top") return null;
+    if (cmd === "control_main_window") {
+      if (args?.action === "toggle_maximize") previewMaximized = !previewMaximized;
+      return null;
+    }
     if (cmd === "main_window_metrics") {
-      return { width: window.innerWidth, height: window.innerHeight, maximized: false, fullscreen: false };
+      return { width: window.innerWidth, height: window.innerHeight, maximized: previewMaximized, fullscreen: false };
     }
     if (cmd === "resize_main_window" || cmd === "hide_window" || cmd === "close_overlay") return null;
     throw new Error("当前是浏览器预览，截图/翻译需要桌面应用");
@@ -613,7 +608,6 @@ function renderMain() {
     <div class="bento-app${state.settingsOpen ? " settings-open" : ""}">
       <div class="block header-block" data-tauri-drag-region>
         <div class="header-left">
-          <div class="app-title">Glance</div>
           <div class="lang-pill">
             <select id="from-lang">${languageOptions(state.settings.fromLang)}</select>
             <button type="button" class="lang-swap" id="lang-swap" title="交换源语言和目标语言" aria-label="交换源语言和目标语言">⇄</button>
@@ -621,7 +615,6 @@ function renderMain() {
           </div>
         </div>
         <div class="header-right">
-          <button class="pin-btn${state.settings.pinOnTop ? " on" : ""}" id="pin-btn" title="置顶窗口" aria-label="置顶窗口" aria-pressed="${state.settings.pinOnTop ? "true" : "false"}"><svg class="pin-ico" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false"><rect x="3" y="2.2" width="10" height="4.4" rx="1.8"/><rect x="7" y="6.2" width="2" height="5.4" rx="1"/><path d="M6.3 11.6h3.4L8 14.4z"/></svg></button>
           <button class="capture-btn" id="capture-btn" title="截图翻译">⛶ <span class="btn-label">截图翻译</span></button>
           <button class="settings-btn" id="settings-btn" title="设置">⚙</button>
         </div>
@@ -811,13 +804,6 @@ function renderMain() {
   // 版本 / 检查更新
   bindUpdateRow();
 
-  // 置顶：状态从 settings 走，按钮高亮和窗口实际 topmost 都由 applyPin 同步。
-  document.querySelector("#pin-btn").addEventListener("click", e => {
-    e.stopPropagation();
-    state.settings.pinOnTop = !state.settings.pinOnTop;
-    applyPin();
-    saveSettings().catch(() => {});
-  });
   document.querySelector("#capture-btn").addEventListener("click", e => { e.stopPropagation(); startCapture(); });
   document.querySelector("#shortcut-row").addEventListener("click", e => { e.stopPropagation(); startHotkeyRecording(); });
   document.querySelector("#copy-shortcut-row").addEventListener("click", e => { e.stopPropagation(); startCopyHotkeyRecording(); });
@@ -888,8 +874,6 @@ function renderMain() {
   }
   renderLlmCheckRow();
 
-  // 启动时把已保存的置顶状态回写到窗口上（Rust 侧 setup 阶段窗口可能还没建好）。
-  applyPin();
   inp.focus();
 }
 
@@ -1218,9 +1202,11 @@ async function boot() {
     state.statusType = "error";
   }
   // Keep the window's initial/current size. tauri.conf.json already defines
-  // the default 520x400; forcing 400 here would discard a size the user chose
-  // (or the maximized state) on every startup.
+  // the default 520x400 (520x432 on Windows, where the 32px custom titlebar
+  // lives inside the webview); forcing 400 here would discard a size the user
+  // chose (or the maximized state) on every startup.
   renderMain();
+  await bindWindowControls(invoke, state.settings);
 }
 
 window.addEventListener("error", e => renderFatal(e.error?.message || e.message || "unknown"));

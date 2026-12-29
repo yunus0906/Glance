@@ -27,11 +27,10 @@ use builtin_translate::BuiltinTranslateClient;
 use llm_translate::LlmTranslateClient;
 use commands::{
     begin_capture, begin_copy_capture, cancel_capture, capture_debug_log, check_update,
-    clear_history, close_overlay, hide_window, list_history, load_capture_payload,
-    load_overlay_payload, load_settings, main_window_metrics, open_release_page,
-    resize_main_window, save_settings,
-    set_pin_on_top, show_overlay, start_capture_translate, submit_capture_selection,
-    test_llm_connection, translate_text,
+    clear_history, close_overlay, control_main_window, hide_window, list_history,
+    load_capture_payload, load_overlay_payload, load_settings, main_window_metrics,
+    open_release_page, resize_main_window, save_settings, set_pin_on_top, show_overlay,
+    start_capture_translate, submit_capture_selection, test_llm_connection, translate_text,
 };
 use config::ConfigStore;
 use models::TranslatorSettings;
@@ -104,10 +103,11 @@ fn main() {
                 .unwrap_or_else(|_| PathBuf::from(".").join(".glance"));
 
             let app_handle = app.handle().clone();
-            tauri::async_runtime::block_on(async move {
+            let main_window = commands::main_window(&app_handle)?;
+            tauri::async_runtime::block_on(async {
                 let config_store = ConfigStore::new(base_dir);
                 config_store.ensure().await?;
-                let settings = config_store
+                let mut settings = config_store
                     .load_settings()
                     .await
                     .unwrap_or_else(|_| TranslatorSettings::default());
@@ -118,7 +118,12 @@ fn main() {
                     commands::apply_popup_shortcut(&app_handle, popup);
                 }
                 commands::apply_copy_hotkey(&app_handle, &settings.copy_hotkey);
-                commands::apply_pin_on_top(&app_handle, settings.pin_on_top);
+                if settings.pin_on_top {
+                    if let Err(error) = main_window.set_always_on_top(true) {
+                        tracing::warn!("恢复窗口置顶失败：{error}");
+                        settings.pin_on_top = false;
+                    }
+                }
 
                 // ── HTTP clients ────────────────────────────────────────────────
                 // General client for Youdao
@@ -194,9 +199,6 @@ fn main() {
                 })
                 .build(app)?;
 
-            // ── Intercept window close → hide to tray ────────────────────
-            let main_window = app.get_webview_window("main").unwrap();
-
             // Silent startup: when launched via OS autostart the app is run with
             // `--minimized`, so keep the main window hidden (tray only). The window
             // is created hidden (see tauri.conf.json), so a normal launch must
@@ -207,11 +209,10 @@ fn main() {
                 show_main_window(app.handle());
             }
 
-            let mw = main_window.clone();
             main_window.on_window_event(move |event| {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    hide_main_window_to_background(&mw.app_handle());
+                    hide_main_window_to_background(&app_handle);
                 }
             });
 
@@ -235,6 +236,7 @@ fn main() {
             main_window_metrics,
             resize_main_window,
             set_pin_on_top,
+            control_main_window,
             hide_window,
             capture_debug_log,
             check_update,

@@ -1,4 +1,4 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
@@ -7,7 +7,33 @@
     <link rel="stylesheet" href="./styles.css" />
   </head>
   <body>
+    <header id="window-titlebar" class="window-titlebar" data-tauri-drag-region="deep">
+      <div class="titlebar-brand">
+        <img class="titlebar-app-icon" src="./titlebar-icon.png" width="16" height="16" alt="" draggable="false" />
+        <span class="titlebar-title">Glance</span>
+      </div>
+      <div class="titlebar-controls" role="group" aria-label="窗口控制">
+        <button type="button" class="titlebar-button pin-button" id="pin-btn" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false">
+          <svg class="pin-ico" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
+            <rect x="3" y="2.2" width="10" height="4.4" rx="1.8"/>
+            <rect x="7" y="6.2" width="2" height="5.4" rx="1"/>
+            <path d="M6.3 11.6h3.4L8 14.4z"/>
+          </svg>
+        </button>
+        <button type="button" class="titlebar-button" id="minimize-btn" title="最小化" aria-label="最小化">
+          <span class="caption-glyph caption-minimize" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="titlebar-button" id="maximize-btn" title="最大化" aria-label="最大化" aria-pressed="false">
+          <span class="caption-glyph caption-maximize" aria-hidden="true"></span>
+          <span class="caption-glyph caption-restore" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="titlebar-button close-button" id="close-btn" title="关闭" aria-label="关闭">
+          <span class="caption-glyph caption-close" aria-hidden="true"></span>
+        </button>
+      </div>
+    </header>
     <div id="app"></div>
+    <div id="window-error" role="alert" hidden></div>
     <script type="module" src="./app.js"></script>
   </body>
 </html>

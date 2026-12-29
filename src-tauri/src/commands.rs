@@ -13,6 +13,7 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use crate::app_state::SharedState;
 use crate::capture;
 use crate::capture_window::{self, CaptureCommand, CaptureEvent};
+use crate::config::ConfigStore;
 use crate::error::{AppError, AppResult};
 use crate::llm_translate::LlmCheckResult;
 use crate::models::{
@@ -27,8 +28,13 @@ const OVERLAY_WINDOW_LABEL: &str = "overlay";
 const CAPTURE_WINDOW_LABEL: &str = "capture";
 const FOCUS_TEXT_INPUT_EVENT: &str = "main:focus-text-input";
 const WIN_WIDTH: f64 = 520.0;
-/// Matches `app.windows[0].minHeight` in tauri.conf.json. Requests below this
-/// are clamped instead of letting a bad measurement collapse the window.
+/// Matches the main window's `minHeight`: 88px of app content on platforms
+/// with a native frame, and 120px on Windows where that includes the 32px
+/// custom title bar. Requests below this are clamped instead of letting a bad
+/// measurement collapse the window.
+#[cfg(target_os = "windows")]
+const MAIN_WINDOW_MIN_HEIGHT: f64 = 120.0;
+#[cfg(not(target_os = "windows"))]
 const MAIN_WINDOW_MIN_HEIGHT: f64 = 88.0;
 /// Fallback upper bound if the current monitor geometry cannot be queried.
 const MAIN_WINDOW_FALLBACK_MAX_HEIGHT: f64 = 4096.0;
@@ -44,11 +50,14 @@ pub async fn load_settings(state: State<'_, SharedState>) -> AppResult<Translato
 pub async fn save_settings(
     app: AppHandle,
     state: State<'_, SharedState>,
-    settings: TranslatorSettings,
+    mut settings: TranslatorSettings,
 ) -> AppResult<TranslatorSettings> {
-    let old = state.settings.read().await.clone();
-    state.config_store.save_settings(&settings).await?;
-    *state.settings.write().await = settings.clone();
+    let old = {
+        let mut current = state.settings.write().await;
+        settings.pin_on_top = current.pin_on_top;
+        state.config_store.save_settings(&settings).await?;
+        std::mem::replace(&mut *current, settings.clone())
+    };
 
     if settings.autostart != old.autostart {
         apply_autostart(&app, settings.autostart);
@@ -127,7 +136,9 @@ pub fn apply_popup_shortcut(app: &AppHandle, shortcut: &str) {
             if event.state == ShortcutState::Pressed {
                 let app2 = app_clone.clone();
                 tauri::async_runtime::spawn(async move {
-                    let _ = toggle_main_window_from_popup_shortcut(&app2);
+                    if let Err(error) = toggle_main_window_from_popup_shortcut(&app2) {
+                        tracing::warn!("切换主窗口失败：{error}");
+                    }
                 });
             }
         })
@@ -408,13 +419,9 @@ fn open_in_browser(url: &str) -> std::io::Result<()> {
 
 // ── Window ──────────────────────────────────────────────────────────────────
 
-/// 把置顶状态应用到主窗口。启动时按已存设置应用一次，用户点图钉时由前端调
-/// `set_pin_on_top` 命令再应用。走命令而不是前端的 window API，capabilities
-/// 里就不用额外开 `core:window:allow-set-always-on-top`。
-pub fn apply_pin_on_top(app: &AppHandle, pinned: bool) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.set_always_on_top(pinned);
-    }
+pub fn main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    app.get_webview_window("main")
+        .ok_or(tauri::Error::WindowNotFound)
 }
 
 /// Start a capture-translate session from outside the command module (e.g. tray menu).
@@ -428,8 +435,59 @@ pub fn start_capture_translate(app: &AppHandle) {
 
 /// 主窗口置顶开关。
 #[tauri::command]
-pub async fn set_pin_on_top(app: AppHandle, pinned: bool) -> AppResult<()> {
-    apply_pin_on_top(&app, pinned);
+pub async fn set_pin_on_top(
+    app: AppHandle,
+    state: State<'_, SharedState>,
+    pinned: bool,
+) -> AppResult<()> {
+    let window = main_window(&app)?;
+    let mut current = state.settings.write().await;
+    update_pin(&mut current, &state.config_store, pinned, |enabled| {
+        window.set_always_on_top(enabled)
+    })
+    .await
+}
+
+async fn update_pin(
+    current: &mut TranslatorSettings,
+    store: &ConfigStore,
+    pinned: bool,
+    apply: impl Fn(bool) -> tauri::Result<()>,
+) -> AppResult<()> {
+    let mut updated = current.clone();
+    updated.pin_on_top = pinned;
+    apply(pinned)?;
+    if let Err(error) = store.save_settings(&updated).await {
+        if let Err(rollback) = apply(current.pin_on_top) {
+            tracing::error!("保存置顶设置失败：{error}，恢复窗口状态失败：{rollback}");
+            return Err(rollback.into());
+        }
+        return Err(error);
+    }
+    current.pin_on_top = pinned;
+    Ok(())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MainWindowAction {
+    Minimize,
+    ToggleMaximize,
+    Close,
+}
+
+#[tauri::command]
+pub async fn control_main_window(app: AppHandle, action: MainWindowAction) -> AppResult<()> {
+    let window = main_window(&app)?;
+    match action {
+        MainWindowAction::Minimize => window.minimize()?,
+        MainWindowAction::ToggleMaximize if window.is_maximized()? => window.unmaximize()?,
+        MainWindowAction::ToggleMaximize => window.maximize()?,
+        // Goes through the existing CloseRequested handler, which hides the
+        // window to the tray instead of quitting the app.
+        MainWindowAction::Close => window.close()?,
+    }
+
     Ok(())
 }
 
@@ -449,6 +507,7 @@ fn clamp_main_window_height(height: f64, max_height: Option<f64>) -> Option<f64>
 /// maximized window and to remember the size to restore when settings close.
 #[derive(serde::Serialize)]
 pub struct MainWindowMetrics {
+    pub custom_titlebar: bool,
     pub width: f64,
     pub height: f64,
     pub maximized: bool,
@@ -457,27 +516,16 @@ pub struct MainWindowMetrics {
 
 #[tauri::command]
 pub async fn main_window_metrics(app: AppHandle) -> AppResult<MainWindowMetrics> {
-    let Some(w) = app.get_webview_window("main") else {
-        return Ok(MainWindowMetrics {
-            width: WIN_WIDTH,
-            height: 0.0,
-            maximized: false,
-            fullscreen: false,
-        });
-    };
-    let scale = w.scale_factor().unwrap_or(1.0);
-    let (width, height) = match w.inner_size() {
-        Ok(size) if scale > 0.0 => (
-            size.width as f64 / scale,
-            size.height as f64 / scale,
-        ),
-        _ => (WIN_WIDTH, 0.0),
-    };
+    let window = main_window(&app)?;
+    let size = window
+        .inner_size()?
+        .to_logical::<f64>(window.scale_factor()?);
     Ok(MainWindowMetrics {
-        width,
-        height,
-        maximized: w.is_maximized().unwrap_or(false),
-        fullscreen: w.is_fullscreen().unwrap_or(false),
+        custom_titlebar: cfg!(target_os = "windows"),
+        width: size.width,
+        height: size.height,
+        maximized: window.is_maximized()?,
+        fullscreen: window.is_fullscreen()?,
     })
 }
 
@@ -583,9 +631,7 @@ fn hide_main_window_before_capture(app: &AppHandle) -> bool {
 }
 
 fn toggle_main_window_from_popup_shortcut(app: &AppHandle) -> AppResult<()> {
-    let Some(window) = app.get_webview_window("main") else {
-        return Ok(());
-    };
+    let window = main_window(app)?;
 
     // Prefer the logical flag: global shortcuts steal focus, so OS
     // `is_visible()` / `is_focused()` often look like the window is gone.
@@ -593,7 +639,7 @@ fn toggle_main_window_from_popup_shortcut(app: &AppHandle) -> AppResult<()> {
         .try_state::<SharedState>()
         .map(|state| state.main_window_shown())
         .unwrap_or_else(|| window.is_visible().unwrap_or(false));
-    match decide_popup_shortcut_action(is_shown) {
+    match decide_popup_shortcut_action(is_shown, window.is_minimized()?) {
         PopupShortcutAction::HideWindow => {
             instant_hide(&window);
             note_main_window_shown(app, false);
@@ -603,10 +649,10 @@ fn toggle_main_window_from_popup_shortcut(app: &AppHandle) -> AppResult<()> {
         PopupShortcutAction::ShowWindowAndFocusInput => {
             #[cfg(target_os = "macos")]
             app.set_dock_visibility(true)?;
-            let _ = window.unminimize();
-            let _ = window.show();
-            let _ = window.set_focus();
+            window.unminimize()?;
+            window.show()?;
             note_main_window_shown(app, true);
+            window.set_focus()?;
             // 显示窗口由后端负责，真正聚焦哪个输入控件交给前端决定，避免后端耦合 DOM 细节。
             app.emit_to("main", FOCUS_TEXT_INPUT_EVENT, serde_json::json!({}))?;
         }
@@ -1667,7 +1713,7 @@ fn create_overlay_window(
 
 #[cfg(test)]
 mod window_height_tests {
-    use super::clamp_main_window_height;
+    use super::{clamp_main_window_height, MAIN_WINDOW_MIN_HEIGHT};
 
     #[test]
     fn rejects_non_finite_and_non_positive_heights() {
@@ -1679,12 +1725,76 @@ mod window_height_tests {
 
     #[test]
     fn clamps_to_window_minimum_and_monitor_height() {
-        assert_eq!(clamp_main_window_height(10.0, Some(1080.0)), Some(88.0));
+        assert_eq!(
+            clamp_main_window_height(10.0, Some(1080.0)),
+            Some(MAIN_WINDOW_MIN_HEIGHT)
+        );
         assert_eq!(clamp_main_window_height(1200.0, Some(1080.0)), Some(1080.0));
         assert_eq!(clamp_main_window_height(547.0, Some(1080.0)), Some(547.0));
         assert_eq!(clamp_main_window_height(547.0, None), Some(547.0));
         // A nonsensical monitor bound must still produce a valid range.
-        assert_eq!(clamp_main_window_height(547.0, Some(10.0)), Some(88.0));
+        assert_eq!(
+            clamp_main_window_height(547.0, Some(10.0)),
+            Some(MAIN_WINDOW_MIN_HEIGHT)
+        );
+    }
+
+    #[test]
+    fn custom_titlebar_leaves_room_for_the_app_content() {
+        // 88px of app content + the 32px Windows titlebar.
+        let expected = if cfg!(target_os = "windows") { 120.0 } else { 88.0 };
+        assert_eq!(MAIN_WINDOW_MIN_HEIGHT, expected);
+    }
+}
+
+#[cfg(test)]
+mod main_window_action_tests {
+    use super::{update_pin, ConfigStore, MainWindowAction};
+    use std::cell::Cell;
+
+    #[tokio::test]
+    async fn pin_changes_persist_only_when_both_operations_succeed() {
+        let directory = std::env::temp_dir().join(format!("glance-pin-{}", uuid::Uuid::new_v4()));
+        let store = ConfigStore::new(directory.clone());
+        let mut settings = store.load_settings().await.unwrap();
+        let pinned = Cell::new(false);
+        let apply = |enabled| {
+            pinned.set(enabled);
+            Ok(())
+        };
+
+        update_pin(&mut settings, &store, true, apply).await.unwrap();
+        assert!(pinned.get() && settings.pin_on_top);
+        assert!(store.load_settings().await.unwrap().pin_on_top);
+
+        let failed = update_pin(&mut settings, &store, false, |_| {
+            Err(tauri::Error::WindowNotFound)
+        })
+        .await;
+        assert!(failed.is_err());
+        assert!(settings.pin_on_top && store.load_settings().await.unwrap().pin_on_top);
+
+        let blocked = directory.join("settings.json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(update_pin(&mut settings, &store, false, apply).await.is_err());
+        assert!(pinned.get() && settings.pin_on_top);
+        assert!(store.load_settings().await.unwrap().pin_on_top);
+
+        std::fs::remove_dir(blocked).unwrap();
+        update_pin(&mut settings, &store, false, apply).await.unwrap();
+        assert!(!pinned.get() && !settings.pin_on_top);
+        assert!(!store.load_settings().await.unwrap().pin_on_top);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn deserializes_the_three_titlebar_actions() {
+        let minimize: MainWindowAction = serde_json::from_str("\"minimize\"").unwrap();
+        let maximize: MainWindowAction = serde_json::from_str("\"toggle_maximize\"").unwrap();
+        let close: MainWindowAction = serde_json::from_str("\"close\"").unwrap();
+        assert!(matches!(minimize, MainWindowAction::Minimize));
+        assert!(matches!(maximize, MainWindowAction::ToggleMaximize));
+        assert!(matches!(close, MainWindowAction::Close));
     }
 }
 

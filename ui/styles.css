@@ -13,6 +13,162 @@
 html, body, #app { width: 100%; height: 100%; background: var(--bg-app); color: var(--text-main); }
 button, select, input, textarea { font: inherit; }
 
+/* ── Windows custom title bar ──
+   The main window drops the native frame on Windows so the pin toggle can sit
+   beside the caption buttons. The three standard buttons keep the Windows 11
+   caption metrics: 46 x 32 logical pixels each, flush with the window edge. */
+.window-titlebar { display: none; }
+body.has-custom-titlebar {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+body.has-custom-titlebar #app {
+  flex: 1 1 0;
+  min-height: 0;
+  height: auto;
+}
+body.has-custom-titlebar .app-title { display: none; }
+#window-error {
+  position: fixed;
+  top: 36px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 24px);
+  overflow-wrap: anywhere;
+  padding: 6px 12px;
+  border-radius: 8px;
+  background: #991B1B;
+  color: white;
+  font-size: 13px;
+  pointer-events: none;
+  z-index: 2;
+}
+body.has-custom-titlebar .window-titlebar {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 32px;
+  width: 100%;
+  height: 32px;
+  background: var(--bg-app);
+  color: #1F1F1F;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.titlebar-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 8px 0 12px;
+  font-family: "Segoe UI Variable Small", "Segoe UI", sans-serif;
+  font-size: 12px;
+  line-height: 1;
+}
+.titlebar-app-icon {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  object-fit: contain;
+}
+.titlebar-title {
+  overflow: hidden;
+  color: #1F1F1F;
+  font-weight: 400;
+  line-height: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.titlebar-controls {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  height: 32px;
+}
+.titlebar-button {
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 46px;
+  width: 46px;
+  min-width: 46px;
+  height: 32px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  color: #1F1F1F;
+  font: inherit;
+  line-height: 1;
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+  transition: background-color 100ms ease, color 100ms ease;
+}
+.titlebar-button:hover { background: rgba(0, 0, 0, 0.055); }
+.titlebar-button:active { background: rgba(0, 0, 0, 0.10); }
+.titlebar-button:focus-visible {
+  outline: 2px solid #005FB8;
+  outline-offset: -2px;
+  z-index: 1;
+}
+
+/* The pin itself is the state indicator: tilted + outlined when off, upright,
+   filled and on the app's yellow accent when the window is always on top. */
+.pin-ico {
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linejoin: round;
+  pointer-events: none;
+  transform: rotate(-45deg);
+  transition: transform 150ms ease, fill 150ms ease;
+}
+.titlebar-button.pin-button[aria-pressed="true"] {
+  background: var(--accent);
+  color: #1F2937;
+}
+.titlebar-button.pin-button[aria-pressed="true"]:hover { background: #F2BE00; }
+.titlebar-button.pin-button[aria-pressed="true"]:active { background: #E6B200; }
+.pin-button[aria-pressed="true"] .pin-ico {
+  fill: currentColor;
+  stroke: none;
+  transform: rotate(0deg);
+}
+
+.caption-glyph {
+  display: block;
+  font-family: "Segoe Fluent Icons", "Segoe MDL2 Assets", sans-serif;
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 1;
+  pointer-events: none;
+}
+.caption-minimize::before { content: "\E921"; }
+.caption-maximize::before { content: "\E922"; }
+.caption-restore::before { content: "\E923"; }
+.caption-close::before { content: "\E8BB"; }
+.caption-restore { display: none; }
+#maximize-btn[aria-pressed="true"] .caption-maximize { display: none; }
+#maximize-btn[aria-pressed="true"] .caption-restore { display: block; }
+
+.close-button:hover {
+  background: #C42B1C;
+  color: #FFFFFF;
+}
+.close-button:active {
+  background: #B22A1D;
+  color: #FFFFFF;
+}
+
 html.capture-preparing,
 html.capture-preparing body,
 body.capture-preparing {
@@ -20,6 +176,8 @@ body.capture-preparing {
 }
 
 body.capture-preparing #app,
+body.capture-preparing #window-error,
+body.capture-preparing .window-titlebar,
 body.capture-preparing .bento-app {
   opacity: 0 !important;
   visibility: hidden !important;
@@ -223,7 +381,7 @@ body.capture-preparing *::after {
 .settings-btn:hover { color: var(--text-main); background: rgba(0,0,0,0.04); }
 .settings-btn.open { color: var(--accent); }
 
-.pin-btn {
+.header-right .pin-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -235,20 +393,22 @@ body.capture-preparing *::after {
   padding: 4px;
   border-radius: 6px;
   transition: all 0.15s;
-  /* 斜过来 = 图钉被拔起来了（未置顶）；摆正 + 填充 = 钉住（置顶）。
-     图标本身画成正立的，所以这里的角度就是用户实际看到的角度。 */
-  transform: rotate(-45deg);
 }
-.pin-btn svg { display: block; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linejoin: round; }
-.pin-btn:hover { color: var(--text-main); background: rgba(0,0,0,0.04); }
-.pin-btn.on { color: var(--accent); transform: rotate(0deg); }
-.pin-btn.on svg { fill: currentColor; stroke: none; }
+.header-right .pin-ico { width: 14px; height: 14px; }
+.header-right .pin-button:hover { color: var(--text-main); background: rgba(0,0,0,0.04); }
+.header-right .pin-button[aria-pressed="true"] { color: var(--accent); }
 
 /* ── Collapse: 窗口拉到只剩横栏时先收掉输入/输出 ── */
 /* 横栏本身 flex-shrink:0，最小高度就是它 + 上下 padding；正文一矮到没法用就
    整个收起来，而不是让用户拖不动。设置面板展开时不收（那时窗口会被撑开）。 */
 @media (max-height: 176px) {
   .bento-app:not(.settings-open) .text-block { display: none; }
+}
+/* The custom title bar takes 32px of the same window height. The translation
+   area should collapse at the same content height as it does with native
+   decorations on the other platforms (176px + 32px). */
+@media (max-height: 208px) {
+  body.has-custom-titlebar .bento-app:not(.settings-open) .text-block { display: none; }
 }
 /* 横栏里的东西在窄窗口下按重要性依次让位：标题、按钮文字。 */
 @media (max-width: 440px) {

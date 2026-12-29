@@ -44,7 +44,9 @@ impl ConfigStore {
     pub async fn save_settings(&self, settings: &TranslatorSettings) -> AppResult<()> {
         self.ensure().await?;
         let bytes = serde_json::to_vec_pretty(settings)?;
-        fs::write(&self.settings_file, bytes).await?;
+        let temporary = self.settings_file.with_extension("json.tmp");
+        fs::write(&temporary, bytes).await?;
+        fs::rename(temporary, &self.settings_file).await?;
         Ok(())
     }
 
