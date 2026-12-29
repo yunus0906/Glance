@@ -28,7 +28,8 @@ use llm_translate::LlmTranslateClient;
 use commands::{
     begin_capture, begin_copy_capture, cancel_capture, capture_debug_log, check_update,
     clear_history, close_overlay, hide_window, list_history, load_capture_payload,
-    load_overlay_payload, load_settings, open_release_page, resize_main_window, save_settings,
+    load_overlay_payload, load_settings, main_window_metrics, open_release_page,
+    resize_main_window, save_settings,
     set_pin_on_top, show_overlay, start_capture_translate, submit_capture_selection,
     translate_text,
 };
@@ -230,6 +231,7 @@ fn main() {
             load_overlay_payload,
             close_overlay,
             translate_text,
+            main_window_metrics,
             resize_main_window,
             set_pin_on_top,
             hide_window,

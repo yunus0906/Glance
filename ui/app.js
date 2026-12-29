@@ -39,15 +39,6 @@ const PROXY_MODES = [
   { value: "none", label: "不使用" }
 ];
 
-// Measure the height the window needs to fit the whole app content (header +
-// translation area + settings panel) without leaving blank space.
-//
-// IMPORTANT: the settings panel uses `flex: 1 1 auto`, so once the window has
-// been enlarged the panel is stretched to fill the remaining space and its
-// `offsetHeight`/`scrollHeight` no longer reflect the content's natural height.
-// Reading those would make the window grow a little on every engine switch.
-// Instead we measure the panel's *content* (its `.settings-section` children),
-// which is unaffected by how tall the panel is stretched.
 function applyPin() {
   const pinned = Boolean(state.settings && state.settings.pinOnTop);
   const btn = document.querySelector("#pin-btn");
@@ -61,6 +52,78 @@ function applyPin() {
   // 置顶状态是跟着设置存的，所以每次渲染都把它回写到窗口上：换设备/手改过
   // settings.json 之后，按钮和窗口不会各说各话。
   invoke?.("set_pin_on_top", { pinned }).catch(() => {});
+}
+
+// Measure the height the window needs to fit the whole app content (header +
+// translation area + settings panel) without leaving blank space.
+//
+// IMPORTANT: while the panel is open, `.text-block` is the flex-grow: 1 item
+// (`flex: 1 1 auto`), so its `offsetHeight` includes all the spare vertical
+// space of the current window. Adding that to the sum makes the result equal
+// the current inner height, and resizing to it grows the window a little more
+// on every call. (The panel used to be the stretched item when this function
+// was written; dfc4aae moved the stretch to the translation area, leaving the
+// translation area's `offsetHeight` with the same problem.) Measure its natural
+// height with `flex: 0 0 auto` applied temporarily, and measure the panel's
+// `.settings-section` children instead of the stretched panel.
+
+function measureNaturalTextBlockHeight(textBlock) {
+  const previousFlex = textBlock.style.flex;
+  textBlock.style.flex = "0 0 auto";
+  const height = textBlock.offsetHeight;
+  textBlock.style.flex = previousFlex;
+  return height;
+}
+
+// Height the window had before the settings panel was opened. Closing restores
+// it, so a size the user dragged the window to is not thrown away. `null`
+// while the panel is open means it was opened maximized/fullscreen (or that is
+// still being determined): the window size belongs to the OS, leave it alone.
+let compactHeightBeforeSettings = null;
+let settingsSessionSeq = 0;
+let resizeQueue = Promise.resolve();
+
+function resizeMainWindow(height) {
+  if (!invoke || !Number.isFinite(height) || height <= 0) return;
+  // `window.innerHeight` is in the same logical pixels the command expects.
+  // Skip no-op requests so repeated clicks don't bounce the window around.
+  if (Math.abs(window.innerHeight - height) < 0.5) return;
+  resizeQueue = resizeQueue
+    .then(() => invoke?.("resize_main_window", { height }))
+    .catch(() => {});
+}
+
+function fitWindowToSettingsPanel() {
+  if (!state.settingsOpen) return;
+  const contentHeight = settingsHeight();
+  const target = compactHeightBeforeSettings === null
+    ? contentHeight
+    : Math.max(compactHeightBeforeSettings, contentHeight);
+  resizeMainWindow(target);
+}
+
+function openSettingsPanelWindow() {
+  const session = ++settingsSessionSeq;
+  compactHeightBeforeSettings = window.innerHeight;
+  fitWindowToSettingsPanel();
+  // A maximized/fullscreen window must not be resized at all: on Windows
+  // set_size unmaximizes it. Rust ignores the command while maximized; record
+  // that so closing the panel doesn't try to restore the maximized height.
+  if (invoke) {
+    invoke("main_window_metrics").then(metrics => {
+      if (session !== settingsSessionSeq || !state.settingsOpen) return;
+      if (metrics?.maximized || metrics?.fullscreen) {
+        compactHeightBeforeSettings = null;
+      }
+    }).catch(() => {});
+  }
+}
+
+function closeSettingsPanelWindow() {
+  settingsSessionSeq++;
+  const restoreHeight = compactHeightBeforeSettings;
+  compactHeightBeforeSettings = null;
+  if (restoreHeight !== null) resizeMainWindow(restoreHeight);
 }
 
 function settingsHeight() {
@@ -86,15 +149,15 @@ function settingsHeight() {
         parseFloat(sCs.marginBottom);
     });
 
-    // header + text-block + panel content, with two gaps between the three
-    // top-level blocks, plus the app container padding.
+    // header + natural text-block + panel content, with two gaps between the
+    // three top-level blocks, plus the app container padding.
     const total =
       header.offsetHeight +
-      textBlock.offsetHeight +
+      measureNaturalTextBlockHeight(textBlock) +
       panelContent +
       appGap * 2 +
       appPadding;
-    const measured = Math.ceil(total) + 2;
+    const measured = Math.ceil(total);
     if (measured > 0) return measured;
   }
   // Fallback estimate.
@@ -312,6 +375,9 @@ async function ensureTauriApi() {
     if (cmd === "load_settings") return defaultSettings();
     if (cmd === "save_settings") return args?.settings || defaultSettings();
     if (cmd === "list_history") return [];
+    if (cmd === "main_window_metrics") {
+      return { width: window.innerWidth, height: window.innerHeight, maximized: false, fullscreen: false };
+    }
     if (cmd === "resize_main_window" || cmd === "hide_window" || cmd === "close_overlay") return null;
     throw new Error("当前是浏览器预览，截图/翻译需要桌面应用");
   };
@@ -626,9 +692,9 @@ function renderMain() {
     document.querySelector(".bento-app")?.classList.toggle("settings-open", state.settingsOpen);
     btn.classList.toggle("open", state.settingsOpen);
     if (state.settingsOpen) {
-      invoke?.("resize_main_window", { height: settingsHeight() }).catch(() => {});
+      openSettingsPanelWindow();
     } else {
-      invoke?.("resize_main_window", { height: 400 }).catch(() => {});
+      closeSettingsPanelWindow();
     }
   });
 
@@ -660,6 +726,9 @@ function renderMain() {
     btn.addEventListener("click", e => {
       e.stopPropagation();
       const newEngine = e.currentTarget.dataset.engine;
+      // Clicking the already-selected engine is a no-op: don't re-save,
+      // re-translate or touch the window height.
+      if (newEngine === state.settings.textTranslateEngine) return;
       state.settings.textTranslateEngine = newEngine;
       // The engine is read from the saved settings by the Rust side, so this one
       // waits for the write before re-running the translation.
@@ -672,7 +741,7 @@ function renderMain() {
       // Resize window only while the settings panel is open; otherwise keep the
       // compact translation view unchanged.
       if (state.settingsOpen) {
-        invoke?.("resize_main_window", { height: settingsHeight() }).catch(() => {});
+        fitWindowToSettingsPanel();
       }
     });
   });
@@ -682,13 +751,15 @@ function renderMain() {
     btn.addEventListener("click", e => {
       e.stopPropagation();
       const newMode = e.currentTarget.dataset.proxy;
+      // Same as the engine switcher: selecting the current mode changes nothing.
+      if (newMode === state.settings.proxyMode) return;
       state.settings.proxyMode = newMode;
       saveSettings().catch(() => {});
       document.querySelectorAll("#proxy-switcher .engine-btn").forEach(b => b.classList.toggle("active", b.dataset.proxy === newMode));
       const customRow = document.querySelector("#custom-proxy-row");
       if (customRow) customRow.style.display = newMode === "custom" ? "" : "none";
       if (state.settingsOpen) {
-        invoke?.("resize_main_window", { height: settingsHeight() }).catch(() => {});
+        fitWindowToSettingsPanel();
       }
     });
   });
@@ -1032,7 +1103,9 @@ async function boot() {
     state.status = `设置加载失败，已使用默认配置: ${err instanceof Error ? err.message : String(err)}`;
     state.statusType = "error";
   }
-  invoke?.("resize_main_window", { height: 400 }).catch(() => {});
+  // Keep the window's initial/current size. tauri.conf.json already defines
+  // the default 520x400; forcing 400 here would discard a size the user chose
+  // (or the maximized state) on every startup.
   renderMain();
 }
 

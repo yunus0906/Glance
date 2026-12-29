@@ -26,6 +26,11 @@ const OVERLAY_WINDOW_LABEL: &str = "overlay";
 const CAPTURE_WINDOW_LABEL: &str = "capture";
 const FOCUS_TEXT_INPUT_EVENT: &str = "main:focus-text-input";
 const WIN_WIDTH: f64 = 520.0;
+/// Matches `app.windows[0].minHeight` in tauri.conf.json. Requests below this
+/// are clamped instead of letting a bad measurement collapse the window.
+const MAIN_WINDOW_MIN_HEIGHT: f64 = 88.0;
+/// Fallback upper bound if the current monitor geometry cannot be queried.
+const MAIN_WINDOW_FALLBACK_MAX_HEIGHT: f64 = 4096.0;
 
 // ── Settings ────────────────────────────────────────────────────────────────
 
@@ -419,20 +424,103 @@ pub async fn set_pin_on_top(app: AppHandle, pinned: bool) -> AppResult<()> {
     Ok(())
 }
 
+fn clamp_main_window_height(height: f64, max_height: Option<f64>) -> Option<f64> {
+    if !height.is_finite() || height <= 0.0 {
+        return None;
+    }
+    let max_height = max_height
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .unwrap_or(MAIN_WINDOW_FALLBACK_MAX_HEIGHT)
+        .max(MAIN_WINDOW_MIN_HEIGHT);
+    Some(height.clamp(MAIN_WINDOW_MIN_HEIGHT, max_height))
+}
+
+/// Geometry of the main window in logical pixels, plus whether the OS owns its
+/// size (maximized / fullscreen). The UI uses this to avoid resizing a
+/// maximized window and to remember the size to restore when settings close.
+#[derive(serde::Serialize)]
+pub struct MainWindowMetrics {
+    pub width: f64,
+    pub height: f64,
+    pub maximized: bool,
+    pub fullscreen: bool,
+}
+
+#[tauri::command]
+pub async fn main_window_metrics(app: AppHandle) -> AppResult<MainWindowMetrics> {
+    let Some(w) = app.get_webview_window("main") else {
+        return Ok(MainWindowMetrics {
+            width: WIN_WIDTH,
+            height: 0.0,
+            maximized: false,
+            fullscreen: false,
+        });
+    };
+    let scale = w.scale_factor().unwrap_or(1.0);
+    let (width, height) = match w.inner_size() {
+        Ok(size) if scale > 0.0 => (
+            size.width as f64 / scale,
+            size.height as f64 / scale,
+        ),
+        _ => (WIN_WIDTH, 0.0),
+    };
+    Ok(MainWindowMetrics {
+        width,
+        height,
+        maximized: w.is_maximized().unwrap_or(false),
+        fullscreen: w.is_fullscreen().unwrap_or(false),
+    })
+}
+
 #[tauri::command]
 pub async fn resize_main_window(app: AppHandle, height: f64) -> AppResult<()> {
     if let Some(w) = app.get_webview_window("main") {
         use tauri::LogicalSize;
+        // On Windows set_size on a maximized window clears the maximized state,
+        // and fullscreen windows belong to the OS as well. Ignore resizes while
+        // either is active instead of silently changing the window geometry.
+        if w.is_maximized().unwrap_or(false) || w.is_fullscreen().unwrap_or(false) {
+            return Ok(());
+        }
+
+        let scale = w.scale_factor().unwrap_or(1.0);
+        let max_height = w
+            .current_monitor()
+            .ok()
+            .flatten()
+            .map(|monitor| monitor.size().height as f64 / scale)
+            .filter(|value| value.is_finite() && *value > 0.0);
+        let Some(target_height) = clamp_main_window_height(height, max_height) else {
+            return Ok(());
+        };
+
         // Preserve the user's current (possibly manually-resized) width and only
         // adjust the height for the settings panel. Fall back to WIN_WIDTH if the
         // current size can't be read.
-        let width = w
+        let current = w
             .inner_size()
             .ok()
-            .and_then(|physical| w.scale_factor().ok().map(|s| physical.width as f64 / s))
-            .filter(|w| *w > 0.0)
+            .filter(|_| scale > 0.0)
+            .map(|physical| {
+                (
+                    physical.width as f64 / scale,
+                    physical.height as f64 / scale,
+                )
+            });
+        let width = current
+            .map(|(width, _)| width)
+            .filter(|width| *width > 0.0)
             .unwrap_or(WIN_WIDTH);
-        let _ = w.set_size(LogicalSize::new(width, height));
+
+        // No-op when the height already matches (within rounding); this keeps
+        // repeated settings interactions from issuing redundant set_size calls.
+        if let Some((_, current_height)) = current {
+            if (current_height - target_height).abs() < 0.5 {
+                return Ok(());
+            }
+        }
+
+        let _ = w.set_size(LogicalSize::new(width, target_height));
     }
     Ok(())
 }
@@ -1566,6 +1654,29 @@ fn create_overlay_window(
     window.show()?;
     window.set_focus()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod window_height_tests {
+    use super::clamp_main_window_height;
+
+    #[test]
+    fn rejects_non_finite_and_non_positive_heights() {
+        assert_eq!(clamp_main_window_height(f64::NAN, None), None);
+        assert_eq!(clamp_main_window_height(f64::INFINITY, None), None);
+        assert_eq!(clamp_main_window_height(0.0, None), None);
+        assert_eq!(clamp_main_window_height(-5.0, None), None);
+    }
+
+    #[test]
+    fn clamps_to_window_minimum_and_monitor_height() {
+        assert_eq!(clamp_main_window_height(10.0, Some(1080.0)), Some(88.0));
+        assert_eq!(clamp_main_window_height(1200.0, Some(1080.0)), Some(1080.0));
+        assert_eq!(clamp_main_window_height(547.0, Some(1080.0)), Some(547.0));
+        assert_eq!(clamp_main_window_height(547.0, None), Some(547.0));
+        // A nonsensical monitor bound must still produce a valid range.
+        assert_eq!(clamp_main_window_height(547.0, Some(10.0)), Some(88.0));
+    }
 }
 
 #[cfg(test)]
