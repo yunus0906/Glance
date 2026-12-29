@@ -1,6 +1,13 @@
 import { focusTextInputIfAllowed } from "./focus-helpers.mjs";
 import { shouldTranslateOnInput, shouldTranslateOnEnter } from "./ime-guards.mjs";
+import {
+  formatLlmCheckResult,
+  llmConfigFromInputValues,
+  readableLlmCheckError,
+  sameLlmConfig,
+} from "./llm-check.mjs";
 import { canRetranslateNow } from "./retranslate.mjs";
+import { createSettingsSaver } from "./settings-save.mjs";
 import { isNewerVersion } from "./version.mjs";
 
 const LANGUAGES = [
@@ -211,7 +218,7 @@ async function retranslateNow({ awaitPersisted = false } = {}) {
   if (!canRetranslateNow({
     inputText: state.inputText,
     engine: s.textTranslateEngine,
-    llmApiKey: s.llmConfig && s.llmConfig.apiKey,
+    llmApiKey: s.llmConfig?.apiKey.trim(),
   })) {
     // Keep the previous readable result, but prevent an older request from
     // committing after the user switched to an option that cannot translate.
@@ -385,7 +392,97 @@ async function ensureTauriApi() {
 }
 
 async function loadSettings() { state.settings = await invoke("load_settings"); }
-async function saveSettings() { state.settings = await invoke("save_settings", { settings: state.settings }); }
+const persistSettings = createSettingsSaver(settings => invoke("save_settings", { settings }));
+function saveSettings() { return persistSettings(state.settings); }
+
+/* ── LLM connection check ── */
+
+const LLM_INPUT_SELECTORS = {
+  baseUrl: "#llm-base-url",
+  apiKey: "#llm-api-key",
+  model: "#llm-model",
+  prompt: "#llm-prompt",
+  autoPrompt: "#llm-auto-prompt",
+};
+
+let llmCheckSeq = 0;
+let llmCheckState = { checking: false, result: null };
+
+function readLlmConfigFromInputs() {
+  const values = {};
+  for (const [field, selector] of Object.entries(LLM_INPUT_SELECTORS)) {
+    values[field] = document.querySelector(selector)?.value ?? "";
+  }
+  return llmConfigFromInputValues(values);
+}
+
+function syncLlmConfigFromInputs() {
+  const snapshot = readLlmConfigFromInputs();
+  state.settings.llmConfig = snapshot;
+  return snapshot;
+}
+
+function renderLlmCheckRow() {
+  const button = document.querySelector("#test-llm-connection");
+  const status = document.querySelector("#llm-check-result");
+  if (!button || !status) return;
+
+  button.disabled = llmCheckState.checking;
+  button.textContent = llmCheckState.checking ? "检验中…" : "检验连接";
+  status.className = "llm-check-result";
+
+  if (llmCheckState.checking) {
+    status.textContent = "正在检验连接…";
+  } else if (llmCheckState.result) {
+    const display = formatLlmCheckResult(llmCheckState.result);
+    status.textContent = display.text;
+    status.classList.add(display.tone);
+  } else {
+    status.textContent = "";
+  }
+}
+
+function refreshLlmCheckRow() {
+  renderLlmCheckRow();
+  fitWindowToSettingsPanel();
+}
+
+function invalidateLlmCheck() {
+  // Even a request already in flight is now for a different form value. Its
+  // eventual response still resolves, but may not touch this state or DOM.
+  llmCheckSeq++;
+  if (!llmCheckState.checking && !llmCheckState.result) return;
+  llmCheckState = { checking: false, result: null };
+  refreshLlmCheckRow();
+}
+
+async function runLlmConnectionCheck() {
+  if (llmCheckState.checking) return;
+  const seq = ++llmCheckSeq;
+  // Do not rely on change/blur: the focused input can still hold text that has
+  // not reached state.settings yet.
+  const snapshot = syncLlmConfigFromInputs();
+  llmCheckState = { checking: true, result: null };
+  refreshLlmCheckRow();
+
+  let result;
+  let failureLabel = "保存设置失败";
+  try {
+    await saveSettings();
+    if (seq !== llmCheckSeq) return;
+    failureLabel = "检验失败";
+    result = await invoke("test_llm_connection", { config: snapshot });
+  } catch (err) {
+    result = {
+      ok: false,
+      message: `${failureLabel}：${readableLlmCheckError(err)}`,
+    };
+  }
+  if (seq !== llmCheckSeq) return;
+  if (!sameLlmConfig(snapshot, readLlmConfigFromInputs())) result = null;
+  llmCheckState = { checking: false, result };
+  refreshLlmCheckRow();
+}
 
 // 更新检查：只查 GitHub Releases 的最新 tag，比当前版本新才把按钮换成「打开下载页」。
 // 版本比较在 ui/version.mjs（有单测）。打开动作走 Rust 的 open_release_page，它不收
@@ -622,6 +719,11 @@ function renderMain() {
                     value="${escapeHtml(state.settings.llmConfig.model)}"
                     placeholder="gpt-4o-mini" />
           </div>
+          <div class="settings-row llm-check-row">
+            <button type="button" class="update-btn llm-check-btn" id="test-llm-connection">检验连接</button>
+            <span class="llm-check-result" id="llm-check-result" role="status"
+                  aria-live="polite" aria-atomic="true"></span>
+          </div>
           <div class="settings-row settings-row-vertical">
             <span class="settings-label">提示词（指定源语言）
               <span class="settings-hint">可用 {from} / {to} 表示源/目标语言</span>
@@ -766,17 +868,25 @@ function renderMain() {
   const customProxyInput = document.querySelector("#custom-proxy");
   if (customProxyInput) customProxyInput.addEventListener("change", e => { state.settings.customProxy = e.target.value.trim(); saveSettings().catch(() => {}); });
 
-  // LLM config inputs
-  const baseUrlInput = document.querySelector("#llm-base-url");
-  const apiKeyInput = document.querySelector("#llm-api-key");
-  const modelInput = document.querySelector("#llm-model");
-  const promptInput = document.querySelector("#llm-prompt");
-  const autoPromptInput = document.querySelector("#llm-auto-prompt");
-  if (baseUrlInput) baseUrlInput.addEventListener("change", e => { state.settings.llmConfig.baseUrl = e.target.value.trim(); saveSettings().catch(() => {}); });
-  if (apiKeyInput) apiKeyInput.addEventListener("change", e => { state.settings.llmConfig.apiKey = e.target.value.trim(); saveSettings().catch(() => {}); });
-  if (modelInput) modelInput.addEventListener("change", e => { state.settings.llmConfig.model = e.target.value.trim(); saveSettings().catch(() => {}); });
-  if (promptInput) promptInput.addEventListener("change", e => { state.settings.llmConfig.prompt = e.target.value; saveSettings().catch(() => {}); });
-  if (autoPromptInput) autoPromptInput.addEventListener("change", e => { state.settings.llmConfig.autoPrompt = e.target.value; saveSettings().catch(() => {}); });
+  // LLM config inputs. All five are synchronised together, both here and in
+  // the connection button, so whitespace rules cannot drift between the two.
+  for (const selector of Object.values(LLM_INPUT_SELECTORS)) {
+    const input = document.querySelector(selector);
+    if (!input) continue;
+    input.addEventListener("input", invalidateLlmCheck);
+    input.addEventListener("change", () => {
+      syncLlmConfigFromInputs();
+      saveSettings().catch(() => {});
+    });
+  }
+  const checkConnectionBtn = document.querySelector("#test-llm-connection");
+  if (checkConnectionBtn) {
+    checkConnectionBtn.addEventListener("click", e => {
+      e.stopPropagation();
+      runLlmConnectionCheck();
+    });
+  }
+  renderLlmCheckRow();
 
   // 启动时把已保存的置顶状态回写到窗口上（Rust 侧 setup 阶段窗口可能还没建好）。
   applyPin();
@@ -863,7 +973,7 @@ async function translateText() {
   updateOutputArea();
 
   // Validate LLM config
-  if (state.settings.textTranslateEngine === "llm" && !state.settings.llmConfig.apiKey) {
+  if (state.settings.textTranslateEngine === "llm" && !state.settings.llmConfig.apiKey.trim()) {
     if (seq === translateSeq) {
       state.textLoading = false;
       state.status = "请先在设置中配置 API Key";
@@ -874,6 +984,10 @@ async function translateText() {
   }
 
   try {
+    if (state.settings.textTranslateEngine === "llm") {
+      await saveSettings();
+      if (seq !== translateSeq) return;
+    }
     const r = await invoke("translate_text", { text, fromLang: state.settings.fromLang, toLang: state.settings.toLang });
     if (seq !== translateSeq) return; // superseded by a newer request
     state.translatedText = r.translatedText;

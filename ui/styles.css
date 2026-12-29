@@ -541,6 +541,27 @@ body.capture-preparing *::after {
   font-family: inherit;
 }
 
+/* LLM connection check: the status shares the row with the button so a long
+   reason can wrap without pushing the settings panel sideways. */
+.llm-check-row {
+  align-items: flex-start;
+  gap: 8px;
+}
+.llm-check-btn {
+  flex: 0 0 auto;
+}
+.llm-check-result {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--text-sub);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.llm-check-result.success { color: #15803D; }
+.llm-check-result.error { color: #B91C1C; }
+
 #llm-settings {
   margin-top: 8px;
 }

@@ -14,9 +14,10 @@ use crate::app_state::SharedState;
 use crate::capture;
 use crate::capture_window::{self, CaptureCommand, CaptureEvent};
 use crate::error::{AppError, AppResult};
+use crate::llm_translate::LlmCheckResult;
 use crate::models::{
     CaptureMode, CaptureRect, CaptureTranslatePayload, CaptureViewPayload, HistoryQuery,
-    OcrTextResult, OverlayPayload, SelectionPayload, TextTranslationResult,
+    LlmConfig, OcrTextResult, OverlayPayload, SelectionPayload, TextTranslationResult,
     TranslationHistoryItem, TranslatorSettings, UpdateInfo,
 };
 use crate::capture_hotkey::{decide_capture_hotkey_action, CaptureHotkeyAction};
@@ -223,6 +224,14 @@ pub async fn translate_text(
             proxy_url.as_deref(),
         )
         .await
+}
+
+#[tauri::command]
+pub async fn test_llm_connection(
+    state: State<'_, SharedState>,
+    config: LlmConfig,
+) -> AppResult<LlmCheckResult> {
+    Ok(state.text_translator.test_llm_connection(&config).await)
 }
 
 // ── Update check ────────────────────────────────────────────────────────────

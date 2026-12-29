@@ -31,7 +31,7 @@ use commands::{
     load_overlay_payload, load_settings, main_window_metrics, open_release_page,
     resize_main_window, save_settings,
     set_pin_on_top, show_overlay, start_capture_translate, submit_capture_selection,
-    translate_text,
+    test_llm_connection, translate_text,
 };
 use config::ConfigStore;
 use models::TranslatorSettings;
@@ -147,10 +147,10 @@ fn main() {
                         .build()?,
                 );
 
-                let api_client = YoudaoClient::new(general_http.clone());
+                let api_client = YoudaoClient::new(general_http);
                 let bing_client = BingTranslateClient::new(bing_http);
                 let builtin_client = BuiltinTranslateClient::new();
-                let llm_client = LlmTranslateClient::new(general_http);
+                let llm_client = LlmTranslateClient::new()?;
                 let text_translator = TextTranslator::new(bing_client, builtin_client, llm_client);
                 app_handle.manage(SharedState::new(
                     config_store,
@@ -231,6 +231,7 @@ fn main() {
             load_overlay_payload,
             close_overlay,
             translate_text,
+            test_llm_connection,
             main_window_metrics,
             resize_main_window,
             set_pin_on_top,
