@@ -2,6 +2,8 @@
 
 一款轻量级桌面截图翻译工具。快捷键截屏，框选即翻译，基于有道 OCR 实现实时图片翻译。
 
+> **分支说明**：本仓库是 [Harukaon/Glance](https://github.com/Harukaon/Glance) 的分支（fork），在原项目基础上进行修改与维护。感谢原作者 [Harukaon](https://github.com/Harukaon) 的创作与开源分享。
+
 使用 Tauri 2 + 原生窗口渲染，启动快、体积小。
 
 ## 演示
@@ -114,6 +116,10 @@ Glance 目前使用临时签名，macOS 可能会把更新后的版本识别为�
 ## 许可证
 
 MIT
+
+## 致谢
+
+感谢 [Harukaon](https://github.com/Harukaon) 创作并开源了 [Glance](https://github.com/Harukaon/Glance)，也感谢所有为上游项目做出贡献的开发者。
 
 ## 友链
 
