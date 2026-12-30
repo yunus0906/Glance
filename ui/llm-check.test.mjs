@@ -51,14 +51,14 @@ test("所有设置字段都参与快照比较，包括提示词", () => {
   assert.equal(sameLlmConfig(config, null), false);
 });
 
-test("成功结果使用 ✓ 和后端的具体文案", () => {
+test("成功结果返回 success 状态和后端的具体文案", () => {
   assert.deepEqual(formatLlmCheckResult({ ok: true, message: "连接成功" }), {
     tone: "success",
-    text: "✓ 连接成功",
+    text: "连接成功",
   });
 });
 
-test("失败结果使用 ✗ 并保留超时、连接和 HTTP 原因", () => {
+test("失败结果返回 error 状态并保留超时、连接和 HTTP 原因", () => {
   for (const message of [
     "请求超时：30 秒内未收到完整响应",
     "连接失败：拒绝连接",
@@ -66,10 +66,10 @@ test("失败结果使用 ✗ 并保留超时、连接和 HTTP 原因", () => {
   ]) {
     assert.deepEqual(formatLlmCheckResult({ ok: false, message }), {
       tone: "error",
-      text: `✗ ${message}`,
+      text: message,
     });
   }
-  assert.equal(formatLlmCheckResult({ ok: false }).text, "✗ 未提供失败原因");
+  assert.equal(formatLlmCheckResult({ ok: false }).text, "未提供失败原因");
   assert.equal(formatLlmCheckResult(null).tone, "error");
 });
 

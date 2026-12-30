@@ -13,6 +13,16 @@
 html, body, #app { width: 100%; height: 100%; background: var(--bg-app); color: var(--text-main); }
 button, select, input, textarea { font: inherit; }
 
+/* Inline SVG icons (ui/icons.mjs). Size follows font-size; color follows text. */
+.ui-icon {
+  display: block;
+  flex: 0 0 auto;
+  width: 1em;
+  height: 1em;
+  fill: currentColor;
+  pointer-events: none;
+}
+
 /* ── Windows custom title bar ──
    The main window drops the native frame on Windows so the pin toggle can sit
    beside the caption buttons. The three standard buttons keep the Windows 11
@@ -260,8 +270,11 @@ body.capture-preparing *::after {
 }
 .lang-pill select:hover { background: rgba(0,0,0,0.04); }
 .lang-swap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   color: #A1A1AA;
-  font-size: 14px;
+  font-size: 18px;
   line-height: 1;
   background: none;
   border: none;
@@ -368,6 +381,9 @@ body.capture-preparing *::after {
   color: var(--text-main);
 }
 .settings-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   background: none;
   border: none;
   cursor: pointer;
@@ -378,8 +394,10 @@ body.capture-preparing *::after {
   border-radius: 6px;
   transition: all 0.15s;
 }
+.settings-btn .ui-icon { transition: transform 0.2s ease; }
 .settings-btn:hover { color: var(--text-main); background: rgba(0,0,0,0.04); }
 .settings-btn.open { color: var(--accent); }
+.settings-btn.open .ui-icon { transform: rotate(45deg); }
 
 .header-right .pin-button {
   display: inline-flex;
@@ -493,11 +511,14 @@ body.capture-preparing *::after {
   color: var(--text-sub);
 }
 .tts-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   background: none;
   border: none;
   cursor: pointer;
   color: var(--text-sub);
-  font-size: 14px;
+  font-size: 16px;
   padding: 2px 4px;
   border-radius: 4px;
   transition: color 0.15s;
@@ -505,6 +526,12 @@ body.capture-preparing *::after {
 }
 .tts-btn:hover { color: var(--text-main); }
 .tts-btn.speaking { color: var(--accent); }
+.tts-btn.speaking .tts-wave { animation: tts-wave 0.9s ease-in-out infinite; }
+.tts-btn.speaking .tts-wave-inner { animation-delay: 0.15s; }
+@keyframes tts-wave {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.25; }
+}
 .output-wrap {
   flex: 1;
   min-height: 0;
@@ -560,9 +587,10 @@ body.capture-preparing *::after {
   transition: all 0.15s;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   line-height: 1;
 }
+.capture-btn .ui-icon { width: 17px; height: 17px; }
 .capture-btn:hover { color: var(--text-main); background: rgba(0,0,0,0.04); }
 .capture-btn:disabled { opacity: 0.4; cursor: default; }
 .capture-shortcut {
@@ -711,6 +739,9 @@ body.capture-preparing *::after {
   flex: 0 0 auto;
 }
 .llm-check-result {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
   flex: 1 1 auto;
   min-width: 0;
   color: var(--text-sub);
@@ -719,6 +750,7 @@ body.capture-preparing *::after {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.llm-check-result .ui-icon { width: 14px; height: 14px; margin-top: 2px; }
 .llm-check-result.success { color: #15803D; }
 .llm-check-result.error { color: #B91C1C; }
 

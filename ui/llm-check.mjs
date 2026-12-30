@@ -33,6 +33,6 @@ export function formatLlmCheckResult(result) {
   const message = result && typeof result.message === "string" ? result.message.trim() : "";
   return {
     tone: ok ? "success" : "error",
-    text: `${ok ? "✓" : "✗"} ${message || (ok ? "连接成功" : "未提供失败原因")}`,
+    text: message || (ok ? "连接成功" : "未提供失败原因"),
   };
 }

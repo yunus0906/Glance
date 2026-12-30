@@ -1,4 +1,5 @@
 import { focusTextInputIfAllowed } from "./focus-helpers.mjs";
+import { icon } from "./icons.mjs";
 import { shouldTranslateOnInput, shouldTranslateOnEnter } from "./ime-guards.mjs";
 import {
   formatLlmCheckResult,
@@ -450,7 +451,8 @@ function renderLlmCheckRow() {
     status.textContent = "正在检验连接…";
   } else if (llmCheckState.result) {
     const display = formatLlmCheckResult(llmCheckState.result);
-    status.textContent = display.text;
+    const iconName = display.tone === "success" ? "checkCircle" : "closeCircle";
+    status.innerHTML = `${icon(iconName)}<span>${escapeHtml(display.text)}</span>`;
     status.classList.add(display.tone);
   } else {
     status.textContent = "";
@@ -631,13 +633,13 @@ function renderMain() {
         <div class="header-left">
           <div class="lang-pill">
             <select id="from-lang">${languageOptions(state.settings.fromLang)}</select>
-            <button type="button" class="lang-swap" id="lang-swap" title="交换源语言和目标语言" aria-label="交换源语言和目标语言">⇄</button>
+            <button type="button" class="lang-swap" id="lang-swap" title="交换源语言和目标语言" aria-label="交换源语言和目标语言">${icon("swap")}</button>
             <select id="to-lang">${languageOptions(state.settings.toLang)}</select>
           </div>
         </div>
         <div class="header-right">
-          <button class="capture-btn" id="capture-btn" title="截图翻译">⛶ <span class="btn-label">截图翻译</span></button>
-          <button class="settings-btn" id="settings-btn" title="设置">⚙</button>
+          <button class="capture-btn" id="capture-btn" title="截图翻译">${icon("capture")} <span class="btn-label">截图翻译</span></button>
+          <button class="settings-btn" id="settings-btn" title="设置">${icon("settings")}</button>
         </div>
       </div>
 
@@ -648,7 +650,7 @@ function renderMain() {
           </div>
           <div class="meta-info">
             <span class="detect-tag" id="detected-lang" style="display:none"></span>
-            <button class="tts-btn ${state.ttsPlaying ? "speaking" : ""}" id="tts-btn" title="朗读">🔊</button>
+            <button class="tts-btn ${state.ttsPlaying ? "speaking" : ""}" id="tts-btn" title="朗读">${icon("speak")}</button>
           </div>
         </div>
         <div class="text-col output-col">

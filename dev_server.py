@@ -28,6 +28,16 @@ os.chdir(ui_dir)
 log(f"after chdir, os.getcwd(): {os.getcwd()}")
 
 class LoggingHandler(SimpleHTTPRequestHandler):
+    def end_headers(self):
+        # Never let WebView2 cache dev assets. SimpleHTTPRequestHandler only sends
+        # Last-Modified, so Chromium applies heuristic freshness (10% of the file's
+        # age): a replaced icon/HTML/CSS keeps being served from the old disk cache
+        # across restarts without even revalidating.
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
+        super().end_headers()
+
     def do_GET(self):
         log(f"REQUEST: GET {self.path}")
         log(f"  headers: {dict(self.headers)}")
