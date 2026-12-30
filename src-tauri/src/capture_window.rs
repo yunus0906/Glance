@@ -14,7 +14,7 @@ use winit::window::{Fullscreen, Window, WindowId, WindowLevel};
 pub enum CaptureCommand {
     /// Begin a new capture session with fresh screenshot data.
     StartCapture {
-        rgba: Vec<u8>,
+        rgba: Arc<[u8]>,
         img_w: u32,
         img_h: u32,
         scale_factor: f64,
@@ -109,7 +109,7 @@ pub fn capture_proxy() -> EventLoopProxy<CaptureCommand> {
 
 /// Begin a new capture session.  Does not block — the window appears asynchronously.
 pub fn start_capture(
-    rgba: Vec<u8>,
+    rgba: Arc<[u8]>,
     img_w: u32,
     img_h: u32,
     scale_factor: f64,
@@ -299,7 +299,7 @@ impl CaptureHandler {
     fn open_window(
         &mut self,
         event_loop: &ActiveEventLoop,
-        rgba: Vec<u8>,
+        rgba: Arc<[u8]>,
         img_w: u32,
         img_h: u32,
         scale_factor: f64,

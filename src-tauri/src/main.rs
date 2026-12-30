@@ -30,7 +30,8 @@ use commands::{
     clear_history, close_overlay, control_main_window, hide_window, list_history,
     load_capture_payload, load_overlay_payload, load_settings, main_window_metrics,
     open_release_page, resize_main_window, save_settings, set_pin_on_top, show_overlay,
-    start_capture_translate, submit_capture_selection, test_llm_connection, translate_text,
+    start_capture_translate, submit_capture_selection, take_pending_focus_input,
+    test_llm_connection, translate_text,
 };
 use config::ConfigStore;
 use models::TranslatorSettings;
@@ -103,11 +104,10 @@ fn main() {
                 .unwrap_or_else(|_| PathBuf::from(".").join(".glance"));
 
             let app_handle = app.handle().clone();
-            let main_window = commands::main_window(&app_handle)?;
             tauri::async_runtime::block_on(async {
                 let config_store = ConfigStore::new(base_dir);
                 config_store.ensure().await?;
-                let mut settings = config_store
+                let settings = config_store
                     .load_settings()
                     .await
                     .unwrap_or_else(|_| TranslatorSettings::default());
@@ -118,12 +118,6 @@ fn main() {
                     commands::apply_popup_shortcut(&app_handle, popup);
                 }
                 commands::apply_copy_hotkey(&app_handle, &settings.copy_hotkey);
-                if settings.pin_on_top {
-                    if let Err(error) = main_window.set_always_on_top(true) {
-                        tracing::warn!("恢复窗口置顶失败：{error}");
-                        settings.pin_on_top = false;
-                    }
-                }
 
                 // ── HTTP clients ────────────────────────────────────────────────
                 // General client for Youdao
@@ -200,21 +194,14 @@ fn main() {
                 .build(app)?;
 
             // Silent startup: when launched via OS autostart the app is run with
-            // `--minimized`, so keep the main window hidden (tray only). The window
-            // is created hidden (see tauri.conf.json), so a normal launch must
-            // explicitly show it here.
+            // `--minimized`, so it stays tray-only. The main window is built on
+            // demand the first time it is shown (see commands::ensure_main_window),
+            // so a normal launch creates it here.
             if startup::is_silent_launch(std::env::args_os()) {
-                hide_main_window_to_background(app.handle());
+                commands::hide_main_window_to_background(app.handle());
             } else {
                 show_main_window(app.handle());
             }
-
-            main_window.on_window_event(move |event| {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    hide_main_window_to_background(&app_handle);
-                }
-            });
 
             Ok(())
         })
@@ -238,6 +225,7 @@ fn main() {
             set_pin_on_top,
             control_main_window,
             hide_window,
+            take_pending_focus_input,
             capture_debug_log,
             check_update,
             open_release_page
@@ -246,38 +234,40 @@ fn main() {
         .expect("failed to build tauri app");
 
     app.run(|_app_handle, _event| {
-        #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen { .. } = _event {
-            show_main_window(_app_handle);
+        match _event {
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => show_main_window(_app_handle),
+            // Closing the main window destroys it (and its webview) to free the
+            // WebView2 processes; with no window left the event loop would
+            // otherwise treat the app as finished. Keep running in the tray and
+            // rebuild the window on demand. An explicit `app.exit` carries
+            // `code: Some(..)` and still quits.
+            tauri::RunEvent::ExitRequested { code: None, api, .. } => api.prevent_exit(),
+            _ => {}
         }
     });
 }
 
+/// Shows the main window, rebuilding it when it was destroyed on close to the
+/// tray. Window creation blocks until the event loop handles it, so it always
+/// runs on a worker thread: calling it synchronously from a main-thread
+/// callback (setup, tray, shortcuts, second launch) would deadlock the loop.
 fn show_main_window(app: &tauri::AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || show_main_window_now(&app));
+}
+
+fn show_main_window_now(app: &tauri::AppHandle) {
     #[cfg(target_os = "macos")]
     let _ = app.set_dock_visibility(true);
 
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.unminimize();
-        let _ = w.show();
-        let _ = w.set_focus();
+    match commands::ensure_main_window(app) {
+        Ok(window) => {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+            commands::note_main_window_shown(app, true);
+        }
+        Err(error) => tracing::warn!("创建主窗口失败：{error}"),
     }
-    commands::note_main_window_shown(app, true);
-}
-
-#[cfg(target_os = "macos")]
-fn hide_main_window_to_background(app: &tauri::AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.hide();
-    }
-    let _ = app.set_dock_visibility(false);
-    commands::note_main_window_shown(app, false);
-}
-
-#[cfg(not(target_os = "macos"))]
-fn hide_main_window_to_background(app: &tauri::AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.hide();
-    }
-    commands::note_main_window_shown(app, false);
 }

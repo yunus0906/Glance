@@ -10,7 +10,9 @@ use crate::translate_engine::TextTranslator;
 
 #[derive(Clone)]
 pub struct ActiveCaptureSession {
-    pub rgba: Vec<u8>,
+    /// Full-screen RGBA snapshot, shared between the session, the capture
+    /// window thread and the event handler so cloning never copies pixels.
+    pub rgba: Arc<[u8]>,
     pub img_w: u32,
     pub img_h: u32,
     pub scale_factor: f64,
@@ -38,6 +40,10 @@ pub struct SharedState {
     /// Logical main-window visibility. Windows `is_visible()` is unreliable
     /// around global shortcuts (focus is stolen before the handler runs).
     pub main_window_shown: Arc<AtomicBool>,
+    /// Set when the popup shortcut had to rebuild the main window: its webview
+    /// is still booting when the shortcut fires, so the frontend takes this
+    /// flag once it is ready and focuses the text input itself.
+    pub focus_input_pending: Arc<AtomicBool>,
 }
 
 impl SharedState {
@@ -57,6 +63,7 @@ impl SharedState {
             capture_mode: Arc::new(RwLock::new(CaptureMode::default())),
             overlay_payload: Arc::new(RwLock::new(None)),
             main_window_shown: Arc::new(AtomicBool::new(false)),
+            focus_input_pending: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -66,5 +73,13 @@ impl SharedState {
 
     pub fn main_window_shown(&self) -> bool {
         self.main_window_shown.load(Ordering::SeqCst)
+    }
+
+    pub fn set_focus_input_pending(&self, pending: bool) {
+        self.focus_input_pending.store(pending, Ordering::SeqCst);
+    }
+
+    pub fn take_focus_input_pending(&self) -> bool {
+        self.focus_input_pending.swap(false, Ordering::SeqCst)
     }
 }

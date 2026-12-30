@@ -351,6 +351,26 @@ function renderFatal(msg) {
 
 /* ── Tauri bootstrap ── */
 
+// `withGlobalTauri` is off, so window.__TAURI__ (the bundled API namespace) is
+// not injected; only window.__TAURI_INTERNALS__ (invoke + callback registry)
+// is. Events are the one API on top of it that the UI needs, so subscribe
+// through the event plugin exactly like @tauri-apps/api does: register the
+// handler as a callback, then ask the plugin to route the event to its id.
+function internalsListen(internals) {
+  return async (event, handler) => {
+    const handlerId = internals.transformCallback(handler);
+    const eventId = await internals.invoke("plugin:event|listen", {
+      event,
+      target: { kind: "Any" },
+      handler: handlerId,
+    });
+    return async () => {
+      internals.unregisterCallback(handlerId);
+      await internals.invoke("plugin:event|unlisten", { event, eventId });
+    };
+  };
+}
+
 async function ensureTauriApi() {
   if (invoke && listen) return;
   const attempts = (window.__TAURI__ || window.__TAURI_INTERNALS__) ? 100 : 5;
@@ -358,7 +378,7 @@ async function ensureTauriApi() {
     const t = window.__TAURI__;
     const ti = window.__TAURI_INTERNALS__;
     const nextInvoke = t?.core?.invoke || ti?.invoke;
-    const nextListen = t?.event?.listen || ti?.event?.listen;
+    const nextListen = t?.event?.listen || (ti?.transformCallback && ti?.invoke ? internalsListen(ti) : null);
     if (nextInvoke) {
       invoke = nextInvoke;
       listen = nextListen || null;
@@ -511,7 +531,8 @@ async function resolveAppVersion() {
   if (appVersion) return;
   try {
     // getVersion 返回 Promise，不 await 就把一个 Promise 写进文本里了。
-    appVersion = (await window.__TAURI__?.app?.getVersion?.()) || "";
+    // 没有 window.__TAURI__（withGlobalTauri 关闭），直接调 app 插件的 version 命令。
+    appVersion = (await invoke("plugin:app|version")) || "";
   } catch (err) {
     /* 浏览器预览里没有这个 API，留占位符 */
   }
@@ -1201,12 +1222,21 @@ async function boot() {
     state.status = `设置加载失败，已使用默认配置: ${err instanceof Error ? err.message : String(err)}`;
     state.statusType = "error";
   }
-  // Keep the window's initial/current size. tauri.conf.json already defines
-  // the default 520x400 (520x432 on Windows, where the 32px custom titlebar
-  // lives inside the webview); forcing 400 here would discard a size the user
-  // chose (or the maximized state) on every startup.
+  // The window's initial size comes from the builder in commands.rs (520x400,
+  // 520x432 on Windows where the 32px custom title bar lives inside the
+  // webview), and reopening it restores the geometry saved on close.
   renderMain();
   await bindWindowControls(invoke, state.settings);
+  // If the popup shortcut had to rebuild this window, its focus event fired
+  // while the page was still booting; finish the focus once the UI exists.
+  const pendingFocus = await invoke("take_pending_focus_input").catch(() => false);
+  if (pendingFocus) {
+    focusTextInputIfAllowed({
+      mode,
+      hotkeyRecording: state.hotkeyRecording,
+      input: document.querySelector("#text-input"),
+    });
+  }
 }
 
 window.addEventListener("error", e => renderFatal(e.error?.message || e.message || "unknown"));

@@ -1,11 +1,11 @@
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, Mutex};
 #[cfg(target_os = "macos")]
 use std::time::Duration;
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position, Size, State, WebviewUrl,
-    WebviewWindowBuilder,
+    utils::config::Color, AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Position,
+    Size, State, WebviewUrl, WebviewWindowBuilder,
 };
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
@@ -24,6 +24,7 @@ use crate::models::{
 use crate::capture_hotkey::{decide_capture_hotkey_action, CaptureHotkeyAction};
 use crate::popup_shortcut::{decide_popup_shortcut_action, PopupShortcutAction};
 
+const MAIN_WINDOW_LABEL: &str = "main";
 const OVERLAY_WINDOW_LABEL: &str = "overlay";
 const CAPTURE_WINDOW_LABEL: &str = "capture";
 const FOCUS_TEXT_INPUT_EVENT: &str = "main:focus-text-input";
@@ -36,8 +37,42 @@ const WIN_WIDTH: f64 = 520.0;
 const MAIN_WINDOW_MIN_HEIGHT: f64 = 120.0;
 #[cfg(not(target_os = "windows"))]
 const MAIN_WINDOW_MIN_HEIGHT: f64 = 88.0;
+/// Default inner height of a freshly built main window. Windows draws the
+/// custom title bar inside the webview, so it gets the extra 32px.
+#[cfg(target_os = "windows")]
+const MAIN_WINDOW_DEFAULT_HEIGHT: f64 = 432.0;
+#[cfg(not(target_os = "windows"))]
+const MAIN_WINDOW_DEFAULT_HEIGHT: f64 = 400.0;
 /// Fallback upper bound if the current monitor geometry cannot be queried.
 const MAIN_WINDOW_FALLBACK_MAX_HEIGHT: f64 = 4096.0;
+
+/// WebView2 arguments applied to every webview on Windows.
+///
+/// `--disable-gpu` keeps Chromium off the hardware GPU path: on Windows the
+/// only webview content is the compact translation panel and the optional
+/// overlay (screen capture is a native winit window), so the dedicated GPU
+/// process and its driver allocations cost more than software compositing.
+/// wry's default `--disable-features` list is dropped as soon as
+/// `additional_browser_args` is set, so it is repeated here.
+#[cfg(target_os = "windows")]
+const WEBVIEW2_ADDITIONAL_BROWSER_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu";
+
+/// Applies [`WEBVIEW2_ADDITIONAL_BROWSER_ARGS`] so every webview shares the
+/// same browser arguments; WebView2 only reuses an environment for webviews
+/// configured identically.
+fn with_webview_browser_args<'a, R: tauri::Runtime, M: Manager<R>>(
+    builder: WebviewWindowBuilder<'a, R, M>,
+) -> WebviewWindowBuilder<'a, R, M> {
+    #[cfg(target_os = "windows")]
+    {
+        builder.additional_browser_args(WEBVIEW2_ADDITIONAL_BROWSER_ARGS)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        builder
+    }
+}
 
 // ── Settings ────────────────────────────────────────────────────────────────
 
@@ -419,9 +454,177 @@ fn open_in_browser(url: &str) -> std::io::Result<()> {
 
 // ── Window ──────────────────────────────────────────────────────────────────
 
+/// Geometry remembered across close-to-tray, so reopening the window (which
+/// rebuilds its webview) keeps the size, position and maximized state the user
+/// left it in.
+#[derive(Clone, Copy)]
+struct MainWindowGeometry {
+    size: Option<PhysicalSize<u32>>,
+    position: Option<PhysicalPosition<i32>>,
+    maximized: bool,
+}
+
+static MAIN_WINDOW_GEOMETRY: Mutex<Option<MainWindowGeometry>> = Mutex::new(None);
+/// Serializes on-demand window creation so two triggers (tray click plus a
+/// second launch) cannot race to register the same window label.
+static MAIN_WINDOW_CREATION: Mutex<()> = Mutex::new(());
+
 pub fn main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
-    app.get_webview_window("main")
+    app.get_webview_window(MAIN_WINDOW_LABEL)
         .ok_or(tauri::Error::WindowNotFound)
+}
+
+/// Returns the main window, building it when it was destroyed on close to the
+/// tray. The webview only exists while the window is open, so anything that
+/// shows the window from outside (tray, global shortcuts, second launch) has
+/// to go through this instead of [`main_window`].
+pub fn ensure_main_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    let _guard = MAIN_WINDOW_CREATION
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        return Ok(window);
+    }
+
+    let builder = WebviewWindowBuilder::new(
+        app,
+        MAIN_WINDOW_LABEL,
+        WebviewUrl::App("index.html".into()),
+    )
+    .title("Glance")
+    .inner_size(WIN_WIDTH, MAIN_WINDOW_DEFAULT_HEIGHT)
+    .min_inner_size(320.0, MAIN_WINDOW_MIN_HEIGHT)
+    .resizable(true)
+    .decorations(cfg!(not(target_os = "windows")))
+    .shadow(true)
+    .background_color(Color(0xF3, 0xF4, 0xF6, 0xFF))
+    .center()
+    .visible(false);
+    let window = with_webview_browser_args(builder).build()?;
+
+    restore_main_window_state(app, &window);
+    attach_main_window_close_handler(app, &window);
+    Ok(window)
+}
+
+fn restore_main_window_state(app: &AppHandle, window: &tauri::WebviewWindow) {
+    let pinned = app
+        .try_state::<SharedState>()
+        .and_then(|state| state.settings.try_read().ok().map(|settings| settings.pin_on_top))
+        .unwrap_or(false);
+    if pinned {
+        if let Err(error) = window.set_always_on_top(true) {
+            tracing::warn!("恢复窗口置顶失败：{error}");
+            if let Some(state) = app.try_state::<SharedState>() {
+                if let Ok(mut settings) = state.settings.try_write() {
+                    settings.pin_on_top = false;
+                }
+            }
+        }
+    }
+
+    let saved = MAIN_WINDOW_GEOMETRY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_ref()
+        .copied();
+    let Some(saved) = saved else {
+        return;
+    };
+
+    if let Some(size) = saved.size {
+        let _ = window.set_size(Size::Physical(size));
+    }
+    if let Some(position) = saved.position {
+        if position_reaches_any_monitor(window, position) {
+            let _ = window.set_position(Position::Physical(position));
+        }
+    }
+    if saved.maximized {
+        let _ = window.maximize();
+    }
+}
+
+/// Saved coordinates can point at a monitor that no longer exists; only restore
+/// them when the title bar strip would still land on a current monitor.
+fn position_reaches_any_monitor(
+    window: &tauri::WebviewWindow,
+    position: PhysicalPosition<i32>,
+) -> bool {
+    let Ok(monitors) = window.available_monitors() else {
+        return false;
+    };
+    monitors.iter().any(|monitor| {
+        let origin = monitor.position();
+        let size = monitor.size();
+        let right = origin.x.saturating_add(size.width as i32);
+        let bottom = origin.y.saturating_add(size.height as i32);
+        position.x.saturating_add(80) > origin.x
+            && position.x < right
+            && position.y.saturating_add(32) > origin.y
+            && position.y < bottom
+    })
+}
+
+fn attach_main_window_close_handler(app: &AppHandle, window: &tauri::WebviewWindow) {
+    let app_handle = app.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let app_handle = app_handle.clone();
+            // Tearing the window down from inside its own close event would
+            // free the window whose event is still being dispatched; defer it.
+            tauri::async_runtime::spawn(async move {
+                hide_main_window_to_background(&app_handle);
+            });
+        }
+    });
+}
+
+/// Sends the main window to the tray: remembers its geometry and destroys the
+/// window (and with it the WebView2 processes) instead of merely hiding it.
+pub fn hide_main_window_to_background(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        remember_main_window_geometry(&window);
+        if let Err(error) = window.destroy() {
+            tracing::warn!("销毁主窗口失败：{error}");
+            let _ = window.hide();
+        }
+    }
+    #[cfg(target_os = "macos")]
+    let _ = app.set_dock_visibility(false);
+    note_main_window_shown(app, false);
+    if let Some(state) = app.try_state::<SharedState>() {
+        // A queued focus request belongs to the window being torn down.
+        state.set_focus_input_pending(false);
+    }
+}
+
+fn remember_main_window_geometry(window: &tauri::WebviewWindow) {
+    let mut slot = MAIN_WINDOW_GEOMETRY
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let maximized = window.is_maximized().unwrap_or(false);
+    let minimized = window.is_minimized().unwrap_or(false);
+    if maximized {
+        // Keep the last normal bounds so unmaximizing after reopening still
+        // returns to the size the user chose earlier.
+        let previous = (*slot).unwrap_or(MainWindowGeometry {
+            size: None,
+            position: None,
+            maximized: false,
+        });
+        *slot = Some(MainWindowGeometry {
+            maximized: true,
+            ..previous
+        });
+    } else if !minimized {
+        *slot = Some(MainWindowGeometry {
+            size: window.inner_size().ok(),
+            position: window.outer_position().ok(),
+            maximized: false,
+        });
+    }
 }
 
 /// Start a capture-translate session from outside the command module (e.g. tray menu).
@@ -584,12 +787,7 @@ pub async fn resize_main_window(app: AppHandle, height: f64) -> AppResult<()> {
 
 #[tauri::command]
 pub async fn hide_window(app: AppHandle) -> AppResult<()> {
-    if let Some(w) = app.get_webview_window("main") {
-        instant_hide(&w);
-    }
-    note_main_window_shown(&app, false);
-    #[cfg(target_os = "macos")]
-    app.set_dock_visibility(false)?;
+    hide_main_window_to_background(&app);
     Ok(())
 }
 
@@ -631,34 +829,55 @@ fn hide_main_window_before_capture(app: &AppHandle) -> bool {
 }
 
 fn toggle_main_window_from_popup_shortcut(app: &AppHandle) -> AppResult<()> {
-    let window = main_window(app)?;
+    let existing = app.get_webview_window(MAIN_WINDOW_LABEL);
 
     // Prefer the logical flag: global shortcuts steal focus, so OS
     // `is_visible()` / `is_focused()` often look like the window is gone.
-    let is_shown = app
-        .try_state::<SharedState>()
-        .map(|state| state.main_window_shown())
-        .unwrap_or_else(|| window.is_visible().unwrap_or(false));
-    match decide_popup_shortcut_action(is_shown, window.is_minimized()?) {
+    let is_shown = existing.is_some()
+        && app
+            .try_state::<SharedState>()
+            .map(|state| state.main_window_shown())
+            .unwrap_or(false);
+    let is_minimized = existing
+        .as_ref()
+        .map(|window| window.is_minimized().unwrap_or(false))
+        .unwrap_or(false);
+    match decide_popup_shortcut_action(is_shown, is_minimized) {
         PopupShortcutAction::HideWindow => {
-            instant_hide(&window);
-            note_main_window_shown(app, false);
-            #[cfg(target_os = "macos")]
-            app.set_dock_visibility(false)?;
+            hide_main_window_to_background(app);
         }
         PopupShortcutAction::ShowWindowAndFocusInput => {
             #[cfg(target_os = "macos")]
             app.set_dock_visibility(true)?;
+            let created = existing.is_none();
+            let window = match existing {
+                Some(window) => window,
+                None => ensure_main_window(app)?,
+            };
             window.unminimize()?;
             window.show()?;
             note_main_window_shown(app, true);
             window.set_focus()?;
-            // 显示窗口由后端负责，真正聚焦哪个输入控件交给前端决定，避免后端耦合 DOM 细节。
-            app.emit_to("main", FOCUS_TEXT_INPUT_EVENT, serde_json::json!({}))?;
+            if created {
+                // A freshly built webview is not listening yet, so the event
+                // would be lost; the frontend consumes this flag after boot.
+                if let Some(state) = app.try_state::<SharedState>() {
+                    state.set_focus_input_pending(true);
+                }
+            } else {
+                // 显示窗口由后端负责，真正聚焦哪个输入控件交给前端决定，避免后端耦合 DOM 细节。
+                app.emit_to(MAIN_WINDOW_LABEL, FOCUS_TEXT_INPUT_EVENT, serde_json::json!({}))?;
+            }
         }
     }
 
     Ok(())
+}
+
+/// The main window reports this once its UI is ready to receive focus.
+#[tauri::command]
+pub fn take_pending_focus_input(state: State<'_, SharedState>) -> bool {
+    state.take_focus_input_pending()
 }
 
 #[tauri::command]
@@ -766,7 +985,7 @@ async fn begin_capture_impl(app: &AppHandle, state: &SharedState) -> AppResult<(
         let captured = tokio::task::spawn_blocking(move || capture::capture_screen_with_preview(display_id))
             .await
             .map_err(|e| AppError::Capture(format!("capture task failed: {e}")))??;
-        let rgba = captured.rgba_bytes;
+        let rgba: Arc<[u8]> = captured.rgba_bytes.into();
         let w = captured.width;
         let h = captured.height;
 
@@ -864,6 +1083,10 @@ async fn begin_capture_impl(app: &AppHandle, state: &SharedState) -> AppResult<(
             tokio::task::spawn_blocking(move || capture::capture_screen_to_memory(screen))
                 .await
                 .map_err(|e| AppError::Capture(format!("capture task failed: {e}")))??;
+        // Freeze the snapshot once and share it by refcount: the session, the
+        // capture-window command and the event loop all need it (previously
+        // each held a full Vec clone).
+        let rgba: Arc<[u8]> = rgba.into();
 
         tracing::info!(
             "[PERF] capture_cursor_monitor: {:?} | {}x{} ({:.1} MB RGBA)",
@@ -920,7 +1143,7 @@ async fn begin_capture_impl(app: &AppHandle, state: &SharedState) -> AppResult<(
         let desktop = tokio::task::spawn_blocking(capture::capture_virtual_desktop_to_memory)
             .await
             .map_err(|e| AppError::Capture(format!("capture task failed: {e}")))??;
-        let rgba = desktop.rgba;
+        let rgba: Arc<[u8]> = desktop.rgba.into();
         let w = desktop.width;
         let h = desktop.height;
 
@@ -1127,7 +1350,7 @@ pub async fn submit_capture_selection(
 
 async fn handle_capture_events(
     event_rx: mpsc::Receiver<CaptureEvent>,
-    rgba: Vec<u8>,
+    rgba: Arc<[u8]>,
     img_w: u32,
     scale_factor: f64,
     state: SharedState,
@@ -1520,15 +1743,19 @@ fn copy_to_clipboard(text: &str) -> AppResult<()> {
 }
 
 fn emit_workflow_state(app: &AppHandle, message: &str, kind: &str, busy: bool) -> AppResult<()> {
-    app.emit_to(
-        "main",
-        "workflow:state",
-        serde_json::json!({
-            "message": message,
-            "type": kind,
-            "busy": busy,
-        }),
-    )?;
+    // Captures also run from the tray while the main window is closed and
+    // destroyed; there is no listener to update then.
+    if app.get_webview_window(MAIN_WINDOW_LABEL).is_some() {
+        app.emit_to(
+            MAIN_WINDOW_LABEL,
+            "workflow:state",
+            serde_json::json!({
+                "message": message,
+                "type": kind,
+                "busy": busy,
+            }),
+        )?;
+    }
     Ok(())
 }
 
@@ -1692,7 +1919,7 @@ fn create_overlay_window(
     }
 
     let url = WebviewUrl::App("overlay.html".into());
-    let window = WebviewWindowBuilder::new(app, OVERLAY_WINDOW_LABEL, url)
+    let builder = WebviewWindowBuilder::new(app, OVERLAY_WINDOW_LABEL, url)
         .title("Translation Overlay")
         .decorations(false)
         .transparent(true)
@@ -1702,8 +1929,8 @@ fn create_overlay_window(
         .focused(true)
         .visible(false)
         .position(0.0, 0.0)
-        .inner_size(100.0, 100.0)
-        .build()?;
+        .inner_size(100.0, 100.0);
+    let window = with_webview_browser_args(builder).build()?;
     window.set_position(Position::Physical(PhysicalPosition::new(x, y)))?;
     window.set_size(Size::Physical(PhysicalSize::new(width, height)))?;
     window.show()?;
@@ -1744,6 +1971,19 @@ mod window_height_tests {
         // 88px of app content + the 32px Windows titlebar.
         let expected = if cfg!(target_os = "windows") { 120.0 } else { 88.0 };
         assert_eq!(MAIN_WINDOW_MIN_HEIGHT, expected);
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod webview_browser_args_tests {
+    use super::WEBVIEW2_ADDITIONAL_BROWSER_ARGS;
+
+    #[test]
+    fn disables_gpu_and_keeps_wry_defaults() {
+        assert!(WEBVIEW2_ADDITIONAL_BROWSER_ARGS.contains("--disable-gpu"));
+        assert!(WEBVIEW2_ADDITIONAL_BROWSER_ARGS.contains(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"
+        ));
     }
 }
 

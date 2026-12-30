@@ -10,26 +10,10 @@
   },
   "app": {
     "macOSPrivateApi": true,
-    "withGlobalTauri": true,
+    "withGlobalTauri": false,
     "security": {
       "csp": null
-    },
-    "windows": [
-      {
-        "label": "main",
-        "title": "Glance",
-        "width": 520,
-        "height": 400,
-        "resizable": true,
-        "center": true,
-        "minWidth": 320,
-        "minHeight": 88,
-        "decorations": true,
-        "shadow": true,
-        "backgroundColor": "#F3F4F6",
-        "visible": false
-      }
-    ]
+    }
   },
   "bundle": {
     "active": true,

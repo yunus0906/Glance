@@ -63,3 +63,28 @@ opt-level = 2
 
 [profile.dev.package.winit]
 opt-level = 2
+
+# Shrink the shipped binary: one codegen unit and fat LTO let the linker drop
+# unused monomorphized code across crates; "s" favours size over speed and
+# stripping drops symbols. panic=abort removes unwind tables — a panic in the
+# Rust side is unrecoverable anyway, so unwinding bought nothing here.
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# The screenshot path (encode_png on the translated crop) is CPU-bound, so keep
+# the image/PNG crates at full optimisation instead of size mode.
+[profile.release.package.image]
+opt-level = 3
+
+[profile.release.package.png]
+opt-level = 3
+
+[profile.release.package.fdeflate]
+opt-level = 3
+
+[profile.release.package.miniz_oxide]
+opt-level = 3

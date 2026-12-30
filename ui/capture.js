@@ -59,9 +59,10 @@ function renderFatal(msg) {
 async function ensureTauriApi() {
   if (invoke) return;
   for (let i = 0; i < 100; i++) {
-    const t = window.__TAURI__;
-    if (t?.core?.invoke) {
-      invoke = t.core.invoke;
+    // withGlobalTauri 关闭后没有 window.__TAURI__，invoke 在 __TAURI_INTERNALS__ 上。
+    const nextInvoke = window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke;
+    if (nextInvoke) {
+      invoke = nextInvoke;
       return;
     }
     await delay(20);
